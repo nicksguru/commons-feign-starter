@@ -76,6 +76,9 @@ public class OAuth2AuthorizationCodeInjectorSteps {
     private String expectedAuthCode;
     // 'header' or 'body'
     private String authCodeLocation;
+    // URL-encoded form of the code as it travels in the Location header (the decoded form travels to the token
+    // endpoint); null when the code is not URL-encoded
+    private String locationAuthCodeRaw;
 
     /**
      * Parses an url-encoded form body into a map.
@@ -200,6 +203,7 @@ public class OAuth2AuthorizationCodeInjectorSteps {
         }
         expectedAuthCode = authCode;
         authCodeLocation = "header";
+        locationAuthCodeRaw = null;
         setupSuccessfulAuthCodeResponse();
     }
 
@@ -220,6 +224,35 @@ public class OAuth2AuthorizationCodeInjectorSteps {
         }
         expectedAuthCode = authCode;
         authCodeLocation = "body";
+        locationAuthCodeRaw = null;
+        setupSuccessfulAuthCodeResponse();
+    }
+
+    /**
+     * The Location header carries the URL-encoded code (e.g. 'abc%2Bdef'); after decoding, the plain code (e.g.
+     * 'abc+def') travels to the token endpoint - that's what the token-request form assertion expects.
+     */
+    @Given("a mock HTTP server that returns URL-encoded authorization code {string} which decodes to {string} in Location header")
+    public void givenUrlEncodedAuthCodeInLocationHeader(String rawAuthCode, String decodedAuthCode) {
+        if (restClient == null) {
+            restClient = createRestClientWithMockServer();
+        }
+        expectedAuthCode = decodedAuthCode;
+        authCodeLocation = "header";
+        locationAuthCodeRaw = rawAuthCode;
+        setupSuccessfulAuthCodeResponse();
+    }
+
+    /**
+     * 'code' appears in the Location PATH, not in its query string - must NOT be extracted as an authorization code
+     * (previously, a regex matched 'code=' anywhere in the URL, including the path).
+     */
+    @Given("a mock HTTP server that returns a Location header with code in the path but not in the query")
+    public void givenAuthCodeInLocationPathOnly() {
+        if (restClient == null) {
+            restClient = createRestClientWithMockServer();
+        }
+        authCodeLocation = "header-path-only";
         setupSuccessfulAuthCodeResponse();
     }
 
@@ -371,22 +404,14 @@ public class OAuth2AuthorizationCodeInjectorSteps {
     private void assertTokenRequestFormData(ClientHttpRequest request) {
         Map<String, String> formData = parseFormData(((MockClientHttpRequest) request).getBodyAsString());
 
-        assertThat(formData.get("grant_type"))
-                .as("grant_type")
-                .isEqualTo("authorization_code");
-
-        assertThat(formData.get("code"))
-                .as("code")
-                .isEqualTo(expectedAuthCode);
-
-        assertThat(formData.get("redirect_uri"))
-                .as("redirect_uri")
-                .isEqualTo(redirectUrl);
+        assertThat(formData)
+                .containsEntry("grant_type", "authorization_code")
+                .containsEntry("code", expectedAuthCode)
+                .containsEntry("redirect_uri", redirectUrl);
 
         if (StringUtils.isNotBlank(scope)) {
-            assertThat(formData.get("scope"))
-                    .as("scope")
-                    .isEqualTo(scope);
+            assertThat(formData)
+                    .containsEntry("scope", scope);
         }
     }
 
@@ -426,30 +451,16 @@ public class OAuth2AuthorizationCodeInjectorSteps {
     private void assertAuthCodeRequestFormData(ClientHttpRequest request) {
         Map<String, String> formData = parseFormData(((MockClientHttpRequest) request).getBodyAsString());
 
-        assertThat(formData.get("response_type"))
-                .as("response_type")
-                .isEqualTo("code");
-
-        assertThat(formData.get("client_id"))
-                .as("client_id")
-                .isEqualTo(clientCredentials.getUsername());
-
-        assertThat(formData.get("redirect_uri"))
-                .as("redirect_uri")
-                .isEqualTo(redirectUrl);
-
-        assertThat(formData.get("username"))
-                .as("username")
-                .isEqualTo(userCredentials.getUsername());
-
-        assertThat(formData.get("password"))
-                .as("password")
-                .isEqualTo(userCredentials.getPassword());
+        assertThat(formData)
+                .containsEntry("response_type", "code")
+                .containsEntry("client_id", clientCredentials.getUsername())
+                .containsEntry("redirect_uri", redirectUrl)
+                .containsEntry("username", userCredentials.getUsername())
+                .containsEntry("password", userCredentials.getPassword());
 
         if (StringUtils.isNotBlank(scope)) {
-            assertThat(formData.get("scope"))
-                    .as("scope")
-                    .isEqualTo(scope);
+            assertThat(formData)
+                    .containsEntry("scope", scope);
         }
     }
 
@@ -458,11 +469,19 @@ public class OAuth2AuthorizationCodeInjectorSteps {
      * the body.
      */
     private ClientHttpResponse createAuthCodeResponse(ClientHttpRequest request) {
-        String body = "header".equals(authCodeLocation) ? "" : "code=" + expectedAuthCode;
+        String body = switch (authCodeLocation) {
+            case "header", "header-path-only" -> "";
+            default -> "code=" + expectedAuthCode;
+        };
         var response = new MockClientHttpResponse(body.getBytes(StandardCharsets.UTF_8), HttpStatus.OK);
 
         if ("header".equals(authCodeLocation)) {
-            response.getHeaders().setLocation(URI.create(redirectUrl + "?code=" + expectedAuthCode));
+            response.getHeaders().setLocation(URI.create(redirectUrl + "?code="
+                    + ((locationAuthCodeRaw != null)
+                    ? locationAuthCodeRaw
+                    : expectedAuthCode)));
+        } else if ("header-path-only".equals(authCodeLocation)) {
+            response.getHeaders().setLocation(URI.create(redirectUrl + "/some/code/page"));
         }
 
         return response;

@@ -29,6 +29,41 @@ Feature: OAuth2 Authorization Code Injector for Feign Clients
     And the authorization code header name should be "Authorization"
     And the authorization code header value should start with "Bearer "
 
+  Scenario: URL-encoded authorization code in Location header is decoded before the token exchange
+    Given an authorization code token URL "https://auth.example.com/oauth/token"
+    And an authorization URL "https://auth.example.com/oauth/authorize"
+    And a redirect URL "https://client.example.com/callback"
+    And authorization code client credentials with client ID "test-client" and client secret "test-secret"
+    And user credentials with username "testuser" and password "testpass"
+    And a mock HTTP server that returns URL-encoded authorization code "abc%2Bdef" which decodes to "abc+def" in Location header
+    And an authorization code mock HTTP server that returns a successful token response with access token "test-access-token" and expires in 3600 seconds
+    When an OAuth2AuthorizationCodeInjector is created with these parameters
+    Then no exception should be thrown
+    And the authorization code header value should start with "Bearer "
+    And the authorization code header value should contain the access token
+
+  Scenario: 'code' in the Location path but not in the query is not extracted as an authorization code
+    Given an authorization code token URL "https://auth.example.com/oauth/token"
+    And an authorization URL "https://auth.example.com/oauth/authorize"
+    And a redirect URL "https://client.example.com/callback"
+    And authorization code client credentials with client ID "test-client" and client secret "test-secret"
+    And user credentials with username "testuser" and password "testpass"
+    And a mock HTTP server that returns a Location header with code in the path but not in the query
+    When an OAuth2AuthorizationCodeInjector is created with these parameters
+    Then no exception should be thrown
+    And obtaining an authorization code fresh header should throw RestClientException
+
+  Scenario: Malformed escape sequence in the body-extracted code is treated as absence of code
+    Given an authorization code token URL "https://auth.example.com/oauth/token"
+    And an authorization URL "https://auth.example.com/oauth/authorize"
+    And a redirect URL "https://client.example.com/callback"
+    And authorization code client credentials with client ID "test-client" and client secret "test-secret"
+    And user credentials with username "testuser" and password "testpass"
+    And a mock HTTP server that returns authorization code "abc%zz" in response body
+    When an OAuth2AuthorizationCodeInjector is created with these parameters
+    Then no exception should be thrown
+    And obtaining an authorization code fresh header should throw RestClientException
+
   Scenario: Token exchange with scope
     Given an authorization code token URL "https://auth.example.com/oauth/token"
     And an authorization URL "https://auth.example.com/oauth/authorize"

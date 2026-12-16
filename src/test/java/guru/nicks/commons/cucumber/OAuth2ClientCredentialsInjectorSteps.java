@@ -342,14 +342,12 @@ public class OAuth2ClientCredentialsInjectorSteps {
     private void assertTokenRequestFormData(ClientHttpRequest request) {
         Map<String, String> formData = parseFormData(((MockClientHttpRequest) request).getBodyAsString());
 
-        assertThat(formData.get("grant_type"))
-                .as("grant_type")
-                .isEqualTo("client_credentials");
+        assertThat(formData)
+                .containsEntry("grant_type", "client_credentials");
 
         if (StringUtils.isNotBlank(scope)) {
-            assertThat(formData.get("scope"))
-                    .as("scope")
-                    .isEqualTo(scope);
+            assertThat(formData)
+                    .containsEntry("scope", scope);
         }
     }
 
