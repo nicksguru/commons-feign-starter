@@ -27,7 +27,8 @@ import java.util.regex.Pattern;
  * <ul>
  *  <li>log level {@link Level#NONE} ({@code feign.client.config.default.loggerLevel})
  *      turns logging off; all others don't affect the logging behavior</li>
- *  <li>request and response bodies are always logged</li>
+ *  <li>JSON bodies up to {@value #MAX_LOGGED_BODY_SIZE} bytes are logged with sensitive fields masked; non-JSON and
+ *      oversized bodies are logged as size-only descriptions</li>
  *  <li>request and response headers are never logged, except response's HTTP status</li>
  * </ul>
  *  The point of having this logger is: default {@link Logger} logs either headers only or body+headers.
@@ -37,10 +38,70 @@ import java.util.regex.Pattern;
 @Slf4j
 public class FeignLogger extends Logger {
 
+    /**
+     * Hard upper bound for a logged body: oversized bodies flood the logs and, being buffered fully, may also stress
+     * the memory.
+     */
+    public static final int MAX_LOGGED_BODY_SIZE = 8 * 1024;
+
     private static final Pattern URL_PERCENT_ESCAPE_PATTERN = Pattern.compile("%(-?\\d*[a-z])");
 
     @NonNull // Lombok creates runtime nullness check for this own annotation only
     private final Function<String, URI> springCloudServiceNameToUrlResolver;
+
+    /**
+     * Builds the body text safe for logging: masked JSON, or a size-only description for non-JSON / oversized bodies
+     * (non-JSON content can't be field-masked, and oversized bodies would flood the logs).
+     *
+     * @param body request or response body
+     * @return text to log in place of the body
+     */
+    private static String describeBodyForLog(byte[] body) {
+        if (body.length > MAX_LOGGED_BODY_SIZE) {
+            return "<" + body.length + " bytes omitted (exceeds " + MAX_LOGGED_BODY_SIZE + " bytes)>";
+        }
+
+        return isJson(body)
+                ? JsonUtils.maskSensitiveJsonFields(body)
+                : ("<" + body.length + " bytes of non-JSON content, not logged>");
+    }
+
+    /**
+     * @return {@code true} if the body looks like JSON (a cheap first/last non-whitespace character check, not a full
+     *         validation)
+     */
+    private static boolean isJson(byte[] body) {
+        int first = firstNonWhitespace(body);
+        int last = lastNonWhitespace(body);
+
+        if ((first == -1) || (last < first)) {
+            return false;
+        }
+
+        var firstChar = (char) body[first];
+        var lastChar = (char) body[last];
+        return ((firstChar == '{') || (firstChar == '[')) && ((lastChar == '}') || (lastChar == ']'));
+    }
+
+    private static int firstNonWhitespace(byte[] body) {
+        for (int i = 0; i < body.length; i++) {
+            if (!Character.isWhitespace((char) body[i])) {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static int lastNonWhitespace(byte[] body) {
+        for (int i = body.length - 1; i >= 0; i--) {
+            if (!Character.isWhitespace((char) body[i])) {
+                return i;
+            }
+        }
+
+        return -1;
+    }
 
     /**
      * Logs message.
@@ -87,7 +148,7 @@ public class FeignLogger extends Logger {
         if ((request.body() == null) || (request.body().length == 0)) {
             log(configKey, messagePrefix);
         } else {
-            log(configKey, messagePrefix + " with body: %s", JsonUtils.maskSensitiveJsonFields(request.body()));
+            log(configKey, messagePrefix + " with body: %s", describeBodyForLog(request.body()));
         }
     }
 
@@ -134,7 +195,7 @@ public class FeignLogger extends Logger {
         if (bodyData.length == 0) {
             log(configKey, messagePrefix);
         } else {
-            log(configKey, messagePrefix + ": %s", JsonUtils.maskSensitiveJsonFields(bodyData));
+            log(configKey, messagePrefix + ": %s", describeBodyForLog(bodyData));
         }
 
         // original response if IOException occurred, or rebuilt response

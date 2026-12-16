@@ -21,7 +21,10 @@ import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestOperations;
+import org.springframework.web.util.UriComponentsBuilder;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -35,6 +38,10 @@ import static guru.nicks.commons.validation.dsl.ValiDsl.checkNotNull;
  * This injector implements the complete authorization code flow. First sends user credentials to the authorization
  * endpoint to obtain an authorization code. Then exchanges the authorization code for an access token at the token
  * endpoint.
+ * <p>
+ * WARNING: this is a NON-STANDARD flow: user credentials are sent as form fields to the authorization endpoint, which
+ * is legacy Resource Owner Password semantics rather than RFC 6749 section 4.1. The long-term solution is migrating to
+ * Spring Security's {@code OAuth2AuthorizedClientManager}.
  */
 @Slf4j
 public abstract class OAuth2AuthorizationCodeInjector extends ExpirableFeignHeaderInjector {
@@ -123,6 +130,28 @@ public abstract class OAuth2AuthorizationCodeInjector extends ExpirableFeignHead
     }
 
     /**
+     * URL-decodes the given query-string value per RFC 3986: only {@code %XX} sequences are decoded (a literal
+     * {@code +} is NOT a space, unlike in {@code application/x-www-form-urlencoded}), and malformed escape sequences
+     * are treated as absence of value rather than failing the whole authentication flow.
+     *
+     * @param value value to decode, can be {@code null}
+     * @return decoded value, or {@code null} if it's {@code null} or malformed
+     */
+    @Nullable
+    private static String decodeQueryValue(@Nullable String value) {
+        if (value == null) {
+            return null;
+        }
+
+        try {
+            // protect a literal '+' from URLDecoder's form-style decoding by pre-escaping it
+            return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
      * @return {@value HttpHeaders#AUTHORIZATION}
      */
     @Override
@@ -178,21 +207,26 @@ public abstract class OAuth2AuthorizationCodeInjector extends ExpirableFeignHead
 
     /**
      * Extracts authorization code from the authorization server response. Handles both redirect responses (Location
-     * header) and direct responses.
+     * header) and direct responses. The code is URL-decoded because it travels in a query string.
      *
      * @param response authorization server response
      * @return authorization code or {@code null} if not found
      */
     @Nullable
     private String extractAuthorizationCode(ResponseEntity<String> response) {
-        // check Location header for redirect response
+        // check Location header for redirect response - proper URI parsing (instead of a regex) reads only the
+        // query parameter named 'code' (no false positives from path or HTML text); the extracted value still
+        // travels URL-encoded and is decoded explicitly below
         String location = response.getHeaders().getFirst(HttpHeaders.LOCATION);
 
         if (StringUtils.isNotBlank(location)) {
-            Matcher matcher = AUTH_CODE_PATTERN.matcher(location);
+            String code = UriComponentsBuilder.fromUriString(location)
+                    .build()
+                    .getQueryParams()
+                    .getFirst("code");
 
-            if (matcher.find()) {
-                return matcher.group(1);
+            if (StringUtils.isNotBlank(code)) {
+                return decodeQueryValue(code);
             }
         }
 
@@ -203,7 +237,7 @@ public abstract class OAuth2AuthorizationCodeInjector extends ExpirableFeignHead
             Matcher matcher = AUTH_CODE_PATTERN.matcher(responseBody);
 
             if (matcher.find()) {
-                return matcher.group(1);
+                return decodeQueryValue(matcher.group(1));
             }
         }
 

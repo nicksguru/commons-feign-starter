@@ -5,6 +5,7 @@ import guru.nicks.commons.utils.auth.AuthUtils;
 import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
+import lombok.ToString;
 import lombok.Value;
 import lombok.experimental.NonFinal;
 
@@ -22,6 +23,11 @@ public class ExpirableHeader {
      */
     String valuePrefix;
 
+    /**
+     * The raw header value (e.g. an access token). Excluded from {@link #toString()} to prevent it from leaking into
+     * logs or exception messages.
+     */
+    @ToString.Exclude
     String value;
 
     Instant issuedDate;
